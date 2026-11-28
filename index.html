@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>English Talk Coach</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,"Noto Sans TC","Microsoft JhengHei",sans-serif;background:#f4f6fb;color:#1f2937}
+.wrap{max-width:720px;margin:0 auto;padding:12px;display:flex;flex-direction:column;height:100vh}
+.top{display:flex;justify-content:space-between;align-items:center}
+h1{font-size:18px;margin:4px 0 8px}
+.tabs{display:flex;gap:8px;margin-bottom:8px}
+.tab{flex:1;padding:8px;border:0;border-radius:8px;background:#dfe5f1;font-size:14px;cursor:pointer}
+.tab.on{background:#3b6cf6;color:#fff}
+.speed{display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:8px;background:#fff;padding:8px;border-radius:8px}
+.speed input{flex:1}
+#chatPane{display:flex;flex-direction:column;flex:1;min-height:0}
+#chat{flex:1;overflow-y:auto;padding:4px}
+.b{max-width:85%;padding:9px 12px;border-radius:14px;margin:6px 0;line-height:1.5;font-size:15px;white-space:pre-wrap}
+.u{background:#3b6cf6;color:#fff;margin-left:auto;border-bottom-right-radius:4px}
+.a{background:#fff;border-bottom-left-radius:4px}
+.card{background:#fff8e1;border-left:4px solid #f5a623;padding:10px;border-radius:8px;margin:6px 0;font-size:14px}
+.fix{background:#fdecea;border-left:4px solid #e5533d;padding:8px 10px;border-radius:8px;margin:6px 0;font-size:14px}
+.fb{background:#e8f5e9;border-left:4px solid #43a047;padding:8px 10px;border-radius:8px;margin:6px 0;font-size:14px}
+.card .t,.fix .t{display:block;font-weight:bold;margin-bottom:2px}
+.bar{display:flex;gap:8px;padding:8px 0}
+.bar input{flex:1;padding:10px;border:1px solid #c9d1e3;border-radius:10px;font-size:15px}
+button.go{padding:10px 14px;border:0;border-radius:10px;background:#3b6cf6;color:#fff;font-size:15px;cursor:pointer}
+button.mic{width:48px;border:0;border-radius:50%;background:#e5533d;color:#fff;font-size:20px;cursor:pointer}
+button.mic.rec{animation:p 1s infinite}
+@keyframes p{50%{opacity:.5}}
+button.ghost{background:none;border:0;color:#6b7280;font-size:12px;cursor:pointer;text-decoration:underline}
+.small{font-size:12px;color:#6b7280}
+.card.ask{background:#e8f0fe;border-left-color:#3b6cf6}
+.rp{margin-left:6px;border:0;background:#eef1fa;border-radius:8px;padding:2px 8px;cursor:pointer;font-size:14px;vertical-align:middle}
+#quiz{display:none;flex:1;overflow-y:auto}
+#sess{display:none;flex:1;overflow-y:auto}
+.q{background:#fff;border-radius:12px;padding:14px;margin:8px 0}
+.q .ans{display:none;margin-top:8px;padding-top:8px;border-top:1px dashed #ccc}
+.row{display:flex;gap:8px;margin-top:10px}
+.row button{flex:1}
+.ok{background:#43a047!important}
+.no{background:#e5533d!important}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <h1>English Talk Coach</h1>
+    <div>
+      <button class="ghost" id="newChat">＋新對話</button>
+      <button class="ghost" id="cfg">設定網址／密碼</button>
+    </div>
+  </div>
+  <div class="tabs">
+    <button class="tab on" id="tChat">對話練習</button>
+    <button class="tab" id="tQuiz">錯題本抽考</button>
+    <button class="tab" id="tSess">對話紀錄</button>
+  </div>
+
+  <div id="chatPane">
+    <div class="speed">AI 語速
+      <input type="range" id="spd" min="0.5" max="1.5" step="0.1" value="1">
+      <b id="spdv">1.0x</b>
+    </div>
+    <div class="speed">AI 型號
+      <select id="model" style="flex:1;padding:6px;border:1px solid #c9d1e3;border-radius:8px;font-size:14px">
+        <option value="auto">自動挑選（失敗自動換下一個）</option>
+      </select>
+      <button class="ghost" id="reloadModels">重新整理</button>
+    </div>
+    <div id="chat"></div>
+    <div class="small" id="status">按麥克風開始說話；中英夾雜也可以，卡住就直接說中文。</div>
+    <div class="bar">
+      <button class="mic" id="mic">🎙</button>
+      <input id="txt" placeholder="或直接打字…">
+      <button class="go" id="sendBtn">送出</button>
+    </div>
+  </div>
+  <div id="quiz"></div>
+  <div id="sess"></div>
+</div>
+
+<script>
+var LS = window.localStorage;
+var GAS_URL = '', PASS = '';
+var hist = [], speed = 1, shadowTarget = '', recording = false, mr = null, chunks = [], stream = null, busy = false;
+
+// 每次開頁面／按「新對話」就換一個編號，後端依此建立獨立工作表
+function newSid(){
+  var d = new Date(), p = function(n){ return String(n).padStart(2, '0'); };
+  return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '_' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
+}
+var sessionId = newSid();
+
+function $(i){ return document.getElementById(i); }
+function esc(s){ return String(s == null ? '' : s).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+function setStatus(s){ $('status').textContent = s; }
+
+/* ---------- 設定 ---------- */
+function askConfig(force){
+  GAS_URL = LS.getItem('gas_url') || '';
+  PASS = LS.getItem('gas_pass') || '';
+  if (force || !GAS_URL) {
+    var u = prompt('貼上 GAS 網頁應用程式的 /exec 網址：', GAS_URL);
+    if (u) { GAS_URL = u.trim(); LS.setItem('gas_url', GAS_URL); }
+  }
+  if (force || !PASS) {
+    var p = prompt('輸入通關密碼（與指令碼屬性 APP_PASSCODE 相同）：', PASS);
+    if (p) { PASS = p.trim(); LS.setItem('gas_pass', PASS); }
+  }
+}
+
+function api(action, data){
+  if (!GAS_URL) { askConfig(true); }
+  return fetch(GAS_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ action: action, pass: PASS, data: data })
+  }).then(function(r){ return r.json(); }).then(function(j){
+    if (!j.ok) throw new Error(j.error || '未知錯誤');
+    return j.result;
+  });
+}
+
+/* ---------- 語音朗讀 ---------- */
+function speak(t){
+  return new Promise(function(res){
+    if (!t || !window.speechSynthesis) { res(); return; }
+    var u = new SpeechSynthesisUtterance(t);
+    u.lang = /[\u4e00-\u9fff]/.test(t) ? 'zh-TW' : 'en-US'; u.rate = speed; u.onend = res; u.onerror = res;
+    speechSynthesis.speak(u);
+  });
+}
+
+function add(cls, html){
+  var d = document.createElement('div');
+  d.className = cls; d.innerHTML = html;
+  $('chat').appendChild(d); $('chat').scrollTop = 1e9;
+  return d;
+}
+
+// 帶「🔊 再聽一次」按鈕的訊息：按下會依目前語速重新朗讀 text
+function addSpeak(cls, html, text){
+  var d = add(cls, html);
+  if (text) {
+    var b = document.createElement('button');
+    b.className = 'rp'; b.textContent = '🔊'; b.title = '再聽一次';
+    b.onclick = function(){ if (window.speechSynthesis) speechSynthesis.cancel(); speak(text); };
+    d.appendChild(b);
+  }
+  return d;
+}
+
+/* ---------- 錄音（本頁直接在瀏覽器頂層，會跳出麥克風授權詢問）---------- */
+async function toggleRec(){
+  if (busy) return;
+  if (!recording) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setStatus('此環境不支援麥克風，請改用 Chrome 或 Edge 直接開啟本檔案。'); return;
+    }
+    // 麥克風串流只在本頁第一次錄音時要求一次，之後重複使用，不會每次都詢問
+    var alive = stream && stream.getAudioTracks().some(function(t){ return t.readyState === 'live'; });
+    if (!alive) {
+      try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+      catch (e) { setStatus('無法使用麥克風：' + e.name + '（請在瀏覽器網址列允許麥克風）'); return; }
+    }
+    stream.getAudioTracks().forEach(function(t){ t.enabled = true; });
+    if (window.speechSynthesis) speechSynthesis.cancel();
+    chunks = []; mr = new MediaRecorder(stream);
+    mr.ondataavailable = function(e){ if (e.data.size) chunks.push(e.data); };
+    mr.onstop = onStop;
+    mr.start(); recording = true;
+    $('mic').classList.add('rec'); setStatus('錄音中…再按一次結束');
+  } else {
+    mr.stop(); recording = false; $('mic').classList.remove('rec');
+  }
+}
+
+async function onStop(){
+  stream.getAudioTracks().forEach(function(t){ t.enabled = false; }); // 暫停收音但保留授權，重新整理頁面才會釋放
+  var blob = new Blob(chunks, { type: mr.mimeType });
+  setStatus('處理語音中…');
+  var b64;
+  try { b64 = await toWavBase64(blob); }
+  catch (e) { setStatus('音訊轉換失敗：' + e.message); return; }
+  var ph = add('b u', '🎙 辨識中…');
+  send({ audioBase64: b64, mimeType: 'audio/wav' }, ph);
+}
+
+async function toWavBase64(blob){
+  var buf = await blob.arrayBuffer();
+  var ac = new (window.AudioContext || window.webkitAudioContext)();
+  var dec = await ac.decodeAudioData(buf);
+  var len = Math.max(1, Math.ceil(dec.duration * 16000));
+  var oc = new OfflineAudioContext(1, len, 16000);
+  var src = oc.createBufferSource(); src.buffer = dec; src.connect(oc.destination); src.start();
+  var out = await oc.startRendering();
+  var pcm = out.getChannelData(0);
+  var w = new DataView(new ArrayBuffer(44 + pcm.length * 2));
+  function ws(o, s){ for (var i = 0; i < s.length; i++) w.setUint8(o + i, s.charCodeAt(i)); }
+  ws(0, 'RIFF'); w.setUint32(4, 36 + pcm.length * 2, true); ws(8, 'WAVE'); ws(12, 'fmt ');
+  w.setUint32(16, 16, true); w.setUint16(20, 1, true); w.setUint16(22, 1, true);
+  w.setUint32(24, 16000, true); w.setUint32(28, 32000, true); w.setUint16(32, 2, true); w.setUint16(34, 16, true);
+  ws(36, 'data'); w.setUint32(40, pcm.length * 2, true);
+  for (var i = 0; i < pcm.length; i++) {
+    var s = Math.max(-1, Math.min(1, pcm[i]));
+    w.setInt16(44 + i * 2, s < 0 ? s * 32768 : s * 32767, true);
+  }
+  var bytes = new Uint8Array(w.buffer), bin = '';
+  for (var j = 0; j < bytes.length; j += 8192) bin += String.fromCharCode.apply(null, bytes.subarray(j, j + 8192));
+  ac.close();
+  return btoa(bin);
+}
+
+/* ---------- 對話 ---------- */
+function sendText(){
+  if (busy) return;
+  var t = $('txt').value.trim(); if (!t) return;
+  $('txt').value = '';
+  var ph = add('b u', esc(t));
+  send({ text: t }, ph);
+}
+
+function send(p, ph){
+  busy = true; p.history = hist; p.shadowTarget = shadowTarget; p.model = $('model').value;
+  p.sessionId = sessionId;
+  setStatus('AI 思考中…');
+  api('chat', p).then(function(r){ busy = false; render(r, ph); })
+    .catch(function(e){ busy = false; ph.innerHTML = '⚠️ 失敗'; setStatus('錯誤：' + e.message); });
+}
+
+async function render(r, ph){
+  ph.innerHTML = esc(r.heard);
+  setStatus(r._model ? '本次使用型號：' + r._model + (r._fallback ? '（前 ' + r._fallback + ' 個型號失敗，已自動切換）' : '') : '');
+  hist.push({ role: 'user', text: r.heard });
+  hist.push({ role: 'model', text: r.reply });
+  if (r.shadow_feedback) add('fb', '🔁 跟讀回饋：' + esc(r.shadow_feedback));
+  var toSpeak = [];
+  var hint = r.hint || {};
+  var full = String(hint.full_sentence || '').trim();
+  if (r.mode === 'ask_meaning' && (r.meaning_zh || r.example)) {
+    addSpeak('card ask', '<span class="t">📖 意思</span>' + esc(r.meaning_zh) +
+      (r.example ? '<br>例句：<b>' + esc(r.example) + '</b>' : ''), r.example);
+  }
+  if (full) {
+    var title = r.mode === 'mixed' ? '💡 卡住的地方' + (hint.zh ? '：' + esc(hint.zh) : '')
+      : r.mode === 'chinese_only' ? '💡 試著說說看'
+      : r.mode === 'ask_meaning' ? '💡 這樣問更道地'
+      : '💡 更自然的說法';
+    var body = (hint.idiomatic ? '道地說法：' + esc(hint.idiomatic) + '<br>' : '') +
+      '完整句子：<b>' + esc(full) + '</b><br>請跟著說一遍（Shadowing）';
+    addSpeak('card', '<span class="t">' + title + '</span>' + body, full);
+    shadowTarget = full;
+  } else { shadowTarget = ''; }
+  if (r.mode === 'mixed' || r.mode === 'chinese_only') { if (full) toSpeak.push(full); }
+  else if (r.mode === 'ask_meaning') { [r.reply, r.example, full].forEach(function(t){ if (t) toSpeak.push(t); }); }
+  else { [full, r.reply].forEach(function(t){ if (t) toSpeak.push(t); }); }
+  (r.corrections || []).forEach(function(c){
+    addSpeak('fix', '<span class="t">✏️ ' + esc(c.category) + '糾正</span>' + esc(c.original) +
+      ' → <b>' + esc(c.corrected) + '</b><br><span class="small">' + esc(c.note) + '</span>', c.corrected);
+  });
+  addSpeak('b a', esc(r.reply), r.reply);
+  for (var i = 0; i < toSpeak.length; i++) await speak(toSpeak[i]);
+}
+
+function newChat(){
+  if (busy) return;
+  if (window.speechSynthesis) speechSynthesis.cancel();
+  hist = []; shadowTarget = ''; sessionId = newSid();
+  $('chat').innerHTML = '';
+  setStatus('已開新對話（第一句話送出後才會建立工作表）');
+  showTab(1);
+}
+
+/* ---------- 分頁 ---------- */
+function showTab(n){
+  $('chatPane').style.display = n === 1 ? 'flex' : 'none';
+  $('quiz').style.display = n === 2 ? 'block' : 'none';
+  $('sess').style.display = n === 3 ? 'block' : 'none';
+  $('tChat').className = 'tab' + (n === 1 ? ' on' : '');
+  $('tQuiz').className = 'tab' + (n === 2 ? ' on' : '');
+  $('tSess').className = 'tab' + (n === 3 ? ' on' : '');
+  if (n === 2) loadQuiz();
+  if (n === 3) loadSessions();
+}
+
+/* ---------- 錯題本抽考 ---------- */
+function loadQuiz(){
+  var box = $('quiz');
+  box.innerHTML = '<div class="small">載入中…</div>';
+  api('getQuizItems', { n: 5 }).then(function(items){
+    box.innerHTML = '';
+    if (!items.length) { box.innerHTML = '<div class="q">錯題本還是空的，先去練習幾輪吧！</div>'; return; }
+    items.forEach(function(it){
+      var q = document.createElement('div'); q.className = 'q';
+      q.innerHTML =
+        '<span class="small">' + esc(it.category) + '</span>' +
+        '<div style="font-size:16px;margin-top:4px">你當時的說法：<b>' + esc(it.original) + '</b></div>' +
+        '<div class="small">先試著說出／想出正確的英文，再按顯示答案</div>' +
+        '<button class="go show" style="margin-top:8px">顯示答案</button>' +
+        '<div class="ans"><div>✅ <b>' + esc(it.corrected) + '</b></div>' +
+        '<div class="small">' + esc(it.note) + '</div>' +
+        '<div class="row"><button class="go ok">我記得</button><button class="go no">忘了</button></div>' +
+        '<button class="go listen" style="margin-top:8px">🔊 聽正確說法</button></div>';
+      q.querySelector('.show').onclick = function(){ q.querySelector('.ans').style.display = 'block'; };
+      q.querySelector('.listen').onclick = function(){ speak(it.corrected); };
+      function mark(ok){
+        api('markQuiz', { row: it.row, ok: ok }).catch(function(){});
+        q.style.opacity = .5;
+        q.querySelector('.row').innerHTML = '<span class="small">' + (ok ? '已記錄：記得 👍' : '已記錄：再加強 💪') + '</span>';
+      }
+      q.querySelector('.ok').onclick = function(){ mark(true); };
+      q.querySelector('.no').onclick = function(){ mark(false); };
+      box.appendChild(q);
+    });
+    var more = document.createElement('button');
+    more.className = 'go'; more.style.width = '100%'; more.textContent = '再抽一組';
+    more.onclick = loadQuiz; box.appendChild(more);
+  }).catch(function(e){ box.innerHTML = '錯誤：' + esc(e.message); });
+}
+
+/* ---------- 對話紀錄管理 ---------- */
+function loadSessions(){
+  var box = $('sess');
+  box.innerHTML = '<div class="small">載入中…</div>';
+  api('listSessions', {}).then(function(list){
+    if (!list.length) { box.innerHTML = '<div class="q">還沒有任何對話紀錄。</div>'; return; }
+    box.innerHTML =
+      '<div class="row" style="margin:0 0 8px">' +
+      '<button class="go" id="delSel">刪除勾選</button>' +
+      '<button class="go no" id="keepN">只保留最近…個</button></div>';
+    list.forEach(function(s){
+      var d = document.createElement('label'); d.className = 'q'; d.style.display = 'block';
+      d.innerHTML = '<input type="checkbox" value="' + esc(s.name) + '"> <b>' + esc(s.name.replace('對話_', '')) +
+        '</b> <span class="small">（' + s.turns + ' 輪）</span><div class="small">' + esc(s.preview) + '</div>';
+      box.appendChild(d);
+    });
+    $('delSel').onclick = function(){
+      var names = Array.prototype.map.call(box.querySelectorAll('input:checked'), function(i){ return i.value; });
+      if (!names.length) return;
+      if (!confirm('確定刪除 ' + names.length + ' 個對話工作表？無法在此復原。')) return;
+      api('deleteSessions', { names: names }).then(loadSessions).catch(function(e){ alert(e.message); });
+    };
+    $('keepN').onclick = function(){
+      var k = prompt('只保留最近幾個對話？其餘會被刪除。', '10');
+      if (k === null || isNaN(parseInt(k, 10))) return;
+      k = parseInt(k, 10);
+      if (!confirm('確定只保留最近 ' + k + ' 個對話？其餘會被刪除，無法在此復原。')) return;
+      api('keepLatest', { keep: k }).then(loadSessions).catch(function(e){ alert(e.message); });
+    };
+  }).catch(function(e){ box.innerHTML = '錯誤：' + esc(e.message); });
+}
+
+/* ---------- 綁定 ---------- */
+$('mic').onclick = toggleRec;
+$('sendBtn').onclick = sendText;
+$('txt').onkeydown = function(e){ if (e.key === 'Enter') sendText(); };
+$('tChat').onclick = function(){ showTab(1); };
+$('tQuiz').onclick = function(){ showTab(2); };
+$('tSess').onclick = function(){ showTab(3); };
+$('newChat').onclick = newChat;
+$('cfg').onclick = function(){ askConfig(true); };
+$('spd').oninput = function(){ speed = parseFloat(this.value); $('spdv').textContent = speed.toFixed(1) + 'x'; };
+
+/* ---------- 型號清單 ---------- */
+function loadModels(refresh){
+  var sel = $('model');
+  var saved = LS.getItem('gas_model') || 'auto';
+  api('getModels', { refresh: !!refresh }).then(function(list){
+    sel.innerHTML = '<option value="auto">自動挑選（失敗自動換下一個）</option>';
+    list.forEach(function(m){
+      var o = document.createElement('option');
+      o.value = m.id; o.textContent = m.id;
+      sel.appendChild(o);
+    });
+    sel.value = saved;
+    if (sel.value !== saved) sel.value = 'auto';
+  }).catch(function(e){ setStatus('型號清單載入失敗：' + e.message); });
+}
+$('model').onchange = function(){ LS.setItem('gas_model', this.value); };
+$('reloadModels').onclick = function(){ loadModels(true); };
+
+askConfig(false);
+if (GAS_URL) loadModels(false);
+</script>
+</body>
+</html>
