@@ -240,7 +240,210 @@ function speak(t, code){
     speechSynthesis.speak(u);
   });
 }
+  
+function add(cls, html){
+  var d = document.createElement('div');
+  d.className = cls; d.innerHTML = html;
+  $('chat').appendChild(d); $('chat').scrollTop = 1e9;
+  return d;
+}
 
+// 帶「🔊 再聽一次」按鈕的訊息：按下會依目前語速重新朗讀 text
+function addSpeak(cls, html, text, code){
+  var d = add(cls, html);
+  if (text) {
+    var b = document.createElement('button');
+    b.className = 'rp'; b.textContent = '🔊'; b.title = '再聽一次';
+    b.onclick = function(){ if (window.speechSynthesis) speechSynthesis.cancel(); speak(text, code); };
+    d.appendChild(b);
+  }
+  return d;
+}
+
+/* ---------- 錄音（本頁直接在瀏覽器頂層，會跳出麥克風授權詢問）---------- */
+async function toggleRec(){
+  primeSpeech();
+  if (busy) return;
+  if (!recording) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setStatus('此環境不支援麥克風，請改用 Chrome 或 Edge 直接開啟本檔案。'); return;
+    }
+    // 麥克風串流只在本頁第一次錄音時要求一次，之後重複使用，不會每次都詢問
+    var alive = stream && stream.getAudioTracks().some(function(t){ return t.readyState === 'live'; });
+    if (!alive) {
+      try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+      catch (e) { setStatus('無法使用麥克風：' + e.name + '（請在瀏覽器網址列允許麥克風）'); return; }
+    }
+    stream.getAudioTracks().forEach(function(t){ t.enabled = true; });
+    if (window.speechSynthesis) speechSynthesis.cancel();
+    chunks = []; mr = new MediaRecorder(stream);
+    mr.ondataavailable = function(e){ if (e.data.size) chunks.push(e.data); };
+    mr.onstop = onStop;
+    mr.start(); recording = true;
+    $('mic').classList.add('rec'); setStatus('錄音中…再按一次結束');
+  } else {
+    mr.stop(); recording = false; $('mic').classList.remove('rec');
+  }
+}
+
+async function onStop(){
+  stream.getAudioTracks().forEach(function(t){ t.enabled = false; }); // 暫停收音但保留授權，重新整理頁面才會釋放
+  var blob = new Blob(chunks, { type: mr.mimeType });
+  setStatus('處理語音中…');
+  var b64;
+  try { b64 = await toWavBase64(blob); }
+  catch (e) { setStatus('音訊轉換失敗：' + e.message); return; }
+  var ph = add('b u', '🎙 辨識中…');
+  send({ audioBase64: b64, mimeType: 'audio/wav' }, ph);
+}
+
+async function toWavBase64(blob){
+  var buf = await blob.arrayBuffer();
+  var ac = new (window.AudioContext || window.webkitAudioContext)();
+  var dec = await ac.decodeAudioData(buf);
+  var len = Math.max(1, Math.ceil(dec.duration * 16000));
+  var oc = new OfflineAudioContext(1, len, 16000);
+  var src = oc.createBufferSource(); src.buffer = dec; src.connect(oc.destination); src.start();
+  var out = await oc.startRendering();
+  var pcm = out.getChannelData(0);
+  var w = new DataView(new ArrayBuffer(44 + pcm.length * 2));
+  function ws(o, s){ for (var i = 0; i < s.length; i++) w.setUint8(o + i, s.charCodeAt(i)); }
+  ws(0, 'RIFF'); w.setUint32(4, 36 + pcm.length * 2, true); ws(8, 'WAVE'); ws(12, 'fmt ');
+  w.setUint32(16, 16, true); w.setUint16(20, 1, true); w.setUint16(22, 1, true);
+  w.setUint32(24, 16000, true); w.setUint32(28, 32000, true); w.setUint16(32, 2, true); w.setUint16(34, 16, true);
+  ws(36, 'data'); w.setUint32(40, pcm.length * 2, true);
+  for (var i = 0; i < pcm.length; i++) {
+    var s = Math.max(-1, Math.min(1, pcm[i]));
+    w.setInt16(44 + i * 2, s < 0 ? s * 32768 : s * 32767, true);
+  }
+  var bytes = new Uint8Array(w.buffer), bin = '';
+  for (var j = 0; j < bytes.length; j += 8192) bin += String.fromCharCode.apply(null, bytes.subarray(j, j + 8192));
+  ac.close();
+  return btoa(bin);
+}
+
+/* ---------- 對話 ---------- */
+function sendText(){
+  primeSpeech();
+  if (busy) return;
+  var t = $('txt').value.trim(); if (!t) return;
+  $('txt').value = '';
+  var ph = add('b u', esc(t));
+  send({ text: t }, ph);
+}
+
+var curReq = null, speaking = false, speakToken = 0;
+function updateStop(){ $('stopBtn').style.display = (busy || speaking) ? '' : 'none'; }
+
+function send(p, ph){
+  busy = true; p.history = hist; p.shadowTarget = shadowTarget; p.model = $('model').value;
+  p.sessionId = sessionId; p.lang = curLang();
+  var req = { id: 'r' + Date.now() + Math.random().toString(36).slice(2, 6), ctl: new AbortController(), cancelled: false, ph: ph };
+  curReq = req; p.reqId = req.id;
+  var t0 = Date.now();
+  setStatus('AI 思考中…');
+  var tick = setInterval(function(){
+    if (curReq === req) setStatus('AI 思考中… ' + Math.round((Date.now() - t0) / 1000) + ' 秒（等太久可以按「停止」）');
+  }, 1000);
+  updateStop();
+  api('chat', p, req.ctl.signal).then(function(r){
+    clearInterval(tick); if (req.cancelled) return;
+    busy = false; curReq = null; updateStop(); render(r, ph);
+  }).catch(function(e){
+    clearInterval(tick); if (req.cancelled) return;
+    busy = false; curReq = null; updateStop();
+    ph.innerHTML = '⚠️ 失敗'; setStatus('錯誤：' + e.message);
+  });
+}
+
+// 手動停止：放棄等待中的請求、停止朗讀。伺服器那邊已經送出的呼叫無法中斷，但結果會被丟棄。
+function stopAll(){
+  speakToken++;
+  pendingSpeech = []; speechBlocked = false;
+  if (window.speechSynthesis) speechSynthesis.cancel();
+  speaking = false;
+  if (busy && curReq) {
+    var req = curReq; req.cancelled = true; busy = false; curReq = null;
+    try { req.ctl.abort(); } catch (e) {}
+    api('cancel', { id: req.id }).catch(function(){});
+    if (/辨識中/.test(req.ph.innerHTML)) req.ph.innerHTML = '🎙 已停止';
+    else req.ph.innerHTML += ' <span class="small">已停止</span>';
+    setStatus('已停止。可以重新說話或輸入。');
+  }
+  updateStop();
+}
+
+async function render(r, ph){
+  var tok = ++speakToken;
+  ph.innerHTML = esc(r.heard);
+  setStatus(r._model ? '本次使用型號：' + r._model + (r._fallback ? '（前 ' + r._fallback + ' 個型號失敗，已自動切換）' : '') : '');
+  var L = r._lang || curLang(), tc = ttsCode(L);
+  // 中文那一句：跟讀評估優先，否則是 reply_zh（全外語且自然通順時為空）
+  var zhLine = String(r.shadow_feedback || r.reply_zh || '').trim();
+  hist.push({ role: 'user', text: r.heard });
+  hist.push({ role: 'model', text: (zhLine ? zhLine + ' ' : '') + (r.reply || '') });
+  var hint = r.hint || {};
+  var full = String(hint.full_sentence || '').trim();
+  var toSpeak = [];   // 朗讀順序：中文 → 示範句 → 例句 → 外語回覆（最後一句一定是外語）
+
+  if (r.shadow_feedback) addSpeak('fb', '🔁 跟讀回饋：' + esc(r.shadow_feedback), r.shadow_feedback, TTS.zh);
+  else if (r.reply_zh) addSpeak('b a', esc(r.reply_zh), r.reply_zh, TTS.zh);
+  if (zhLine && $('zhSpeak').checked) toSpeak.push([zhLine, TTS.zh]);
+
+  if (full) {
+    var title = r.mode === 'mixed' ? '💡 卡住的地方' + (hint.zh ? '：' + esc(hint.zh) : '')
+      : r.mode === 'chinese_only' ? '💡 試著說說看'
+      : r.mode === 'ask_meaning' ? '💡 這樣問更道地'
+      : '💡 更自然的說法';
+    var body = (hint.idiomatic ? '道地說法：' + esc(hint.idiomatic) + '<br>' : '') +
+      '完整句子：<b>' + esc(full) + '</b><br>' +
+      (L === 'ja' && hint.reading ? '讀音：' + esc(hint.reading) + '<br>' : '') +
+      '請跟著說一遍（Shadowing）';
+    addSpeak('card', '<span class="t">' + title + '</span>' + body, full, tc);
+    shadowTarget = full;
+    toSpeak.push([full, tc]);
+  } else { shadowTarget = ''; }
+
+  if (r.example) {
+    addSpeak('card ask', '<span class="t">📖 例句</span><b>' + esc(r.example) + '</b>', r.example, tc);
+    toSpeak.push([r.example, tc]);
+  }
+  (r.corrections || []).forEach(function(c){
+    addSpeak('fix', '<span class="t">✏️ ' + esc(c.category) + '糾正</span>' + esc(c.original) +
+      ' → <b>' + esc(c.corrected) + '</b><br><span class="small">' + esc(c.note) + '</span>', c.corrected, tc);
+  });
+  if (r.reply) {
+    addSpeak('b a', esc(r.reply) + (L === 'ja' && r.reply_reading ? '<br><span class="small">' + esc(r.reply_reading) + '</span>' : ''), r.reply, tc);
+    toSpeak.push([r.reply, tc]);
+  }
+  // 每輪開始念之前先清空引擎佇列（和按 🔊 重播時做的事一樣），避免前一句卡住的東西擋住這一輪
+  if (window.speechSynthesis && toSpeak.length) {
+    try { speechSynthesis.cancel(); } catch (e) {}
+    await new Promise(function(r){ setTimeout(r, 60); });
+  }
+  speaking = true; updateStop();
+  speechBlocked = false; pendingSpeech = [];
+  for (var i = 0; i < toSpeak.length; i++) {
+    if (tok !== speakToken) break;   // 被停止或有新的回覆
+    await speak(toSpeak[i][0], toSpeak[i][1]);
+    if (speechBlocked) {             // 被擋：這句和後面的都留著，等使用者點一下
+      pendingSpeech = toSpeak.slice(i);
+      break;
+    }
+  }
+  if (tok === speakToken) { speaking = false; updateStop(); }
+}
+
+function newChat(){
+  if (busy) return;
+  if (window.speechSynthesis) speechSynthesis.cancel();
+  pendingSpeech = []; speechBlocked = false;
+  hist = []; shadowTarget = ''; sessionId = newSid();
+  $('chat').innerHTML = '';
+  setStatus('已開新對話（第一句話送出後才會建立工作表）');
+  showTab(1);
+}
+  
 /* ---------- 分頁 ---------- */
 function showTab(n){
   $('chatPane').style.display = n === 1 ? 'flex' : 'none';
