@@ -84,6 +84,7 @@ button.ghost{background:none;border:0;color:#6b7280;font-size:12px;cursor:pointe
     <div class="bar">
       <button class="mic" id="mic">🎙</button>
       <input id="txt" placeholder="或直接打字…">
+      <button class="go no" id="stopBtn" style="display:none">⏹ 停止</button>
       <button class="go" id="sendBtn">送出</button>
     </div>
   </div>
@@ -121,12 +122,13 @@ function askConfig(force){
   }
 }
 
-function api(action, data){
+function api(action, data, signal){
   if (!GAS_URL) { askConfig(true); }
   return fetch(GAS_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({ action: action, pass: PASS, data: data })
+    body: JSON.stringify({ action: action, pass: PASS, data: data }),
+    signal: signal
   }).then(function(r){ return r.json(); }).then(function(j){
     if (!j.ok) throw new Error(j.error || '未知錯誤');
     return j.result;
@@ -273,15 +275,48 @@ function sendText(){
   send({ text: t }, ph);
 }
 
+var curReq = null, speaking = false, speakToken = 0;
+function updateStop(){ $('stopBtn').style.display = (busy || speaking) ? '' : 'none'; }
+
 function send(p, ph){
   busy = true; p.history = hist; p.shadowTarget = shadowTarget; p.model = $('model').value;
   p.sessionId = sessionId; p.lang = curLang();
+  var req = { id: 'r' + Date.now() + Math.random().toString(36).slice(2, 6), ctl: new AbortController(), cancelled: false, ph: ph };
+  curReq = req; p.reqId = req.id;
+  var t0 = Date.now();
   setStatus('AI 思考中…');
-  api('chat', p).then(function(r){ busy = false; render(r, ph); })
-    .catch(function(e){ busy = false; ph.innerHTML = '⚠️ 失敗'; setStatus('錯誤：' + e.message); });
+  var tick = setInterval(function(){
+    if (curReq === req) setStatus('AI 思考中… ' + Math.round((Date.now() - t0) / 1000) + ' 秒（等太久可以按「停止」）');
+  }, 1000);
+  updateStop();
+  api('chat', p, req.ctl.signal).then(function(r){
+    clearInterval(tick); if (req.cancelled) return;
+    busy = false; curReq = null; updateStop(); render(r, ph);
+  }).catch(function(e){
+    clearInterval(tick); if (req.cancelled) return;
+    busy = false; curReq = null; updateStop();
+    ph.innerHTML = '⚠️ 失敗'; setStatus('錯誤：' + e.message);
+  });
+}
+
+// 手動停止：放棄等待中的請求、停止朗讀。伺服器那邊已經送出的呼叫無法中斷，但結果會被丟棄。
+function stopAll(){
+  speakToken++;
+  if (window.speechSynthesis) speechSynthesis.cancel();
+  speaking = false;
+  if (busy && curReq) {
+    var req = curReq; req.cancelled = true; busy = false; curReq = null;
+    try { req.ctl.abort(); } catch (e) {}
+    api('cancel', { id: req.id }).catch(function(){});
+    if (/辨識中/.test(req.ph.innerHTML)) req.ph.innerHTML = '🎙 已停止';
+    else req.ph.innerHTML += ' <span class="small">⏹ 已停止</span>';
+    setStatus('已停止。可以重新說話或輸入。');
+  }
+  updateStop();
 }
 
 async function render(r, ph){
+  var tok = ++speakToken;
   ph.innerHTML = esc(r.heard);
   setStatus(r._model ? '本次使用型號：' + r._model + (r._fallback ? '（前 ' + r._fallback + ' 個型號失敗，已自動切換）' : '') : '');
   var L = r._lang || curLang(), tc = ttsCode(L);
@@ -323,7 +358,12 @@ async function render(r, ph){
     addSpeak('b a', esc(r.reply) + (L === 'ja' && r.reply_reading ? '<br><span class="small">' + esc(r.reply_reading) + '</span>' : ''), r.reply, tc);
     toSpeak.push([r.reply, tc]);
   }
-  for (var i = 0; i < toSpeak.length; i++) await speak(toSpeak[i][0], toSpeak[i][1]);
+  speaking = true; updateStop();
+  for (var i = 0; i < toSpeak.length; i++) {
+    if (tok !== speakToken) break;   // 被停止或有新的回覆
+    await speak(toSpeak[i][0], toSpeak[i][1]);
+  }
+  if (tok === speakToken) { speaking = false; updateStop(); }
 }
 
 function newChat(){
@@ -418,6 +458,7 @@ function loadSessions(){
 /* ---------- 綁定 ---------- */
 $('mic').onclick = toggleRec;
 $('sendBtn').onclick = sendText;
+$('stopBtn').onclick = stopAll;
 $('txt').onkeydown = function(e){ if (e.key === 'Enter') sendText(); };
 $('tChat').onclick = function(){ showTab(1); };
 $('tQuiz').onclick = function(){ showTab(2); };
