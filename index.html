@@ -47,7 +47,7 @@ button.ghost{background:none;border:0;color:#6b7280;font-size:12px;cursor:pointe
 <body>
 <div class="wrap">
   <div class="top">
-    <h1>Talk Coach <span class="small" id="ver">v1129-d</span></h1>
+    <h1>Talk Coach <span class="small" id="ver">v1129-e</span></h1>
     <div>
       <button class="ghost" id="newChat">＋新對話</button>
       <button class="ghost" id="cfg">設定網址／密碼</button>
@@ -240,7 +240,7 @@ function speak(t, code){
     speechSynthesis.speak(u);
   });
 }
-  
+var isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);  
 function add(cls, html){
   var d = document.createElement('div');
   d.className = cls; d.innerHTML = html;
@@ -287,8 +287,15 @@ async function toggleRec(){
 }
 
 async function onStop(){
-  stream.getAudioTracks().forEach(function(t){ t.enabled = false; }); // 暫停收音但保留授權，重新整理頁面才會釋放
   var blob = new Blob(chunks, { type: mr.mimeType });
+  if (stream) {
+    if (isIOS) { // iOS：麥克風工作階段開著會壓掉朗讀聲音，所以整個停掉，下次錄音再取得
+      stream.getTracks().forEach(function(t){ t.stop(); });
+      stream = null;
+    } else {     // 其他瀏覽器：只暫停收音，保留授權
+      stream.getAudioTracks().forEach(function(t){ t.enabled = false; });
+    }
+  }
   setStatus('處理語音中…');
   var b64;
   try { b64 = await toWavBase64(blob); }
