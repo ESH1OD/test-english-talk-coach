@@ -47,7 +47,7 @@ button.ghost{background:none;border:0;color:#6b7280;font-size:12px;cursor:pointe
 <body>
 <div class="wrap">
   <div class="top">
-    <h1>Talk Coach</h1>
+    <h1>Talk Coach <span class="small" id="ver">v1129-c</span></h1>
     <div>
       <button class="ghost" id="newChat">＋新對話</button>
       <button class="ghost" id="cfg">設定網址／密碼</button>
@@ -144,6 +144,9 @@ function curLang(){ return $('lang').value; }
 // 朗讀物件要留著參照：Chrome 會把沒人持有的朗讀物件回收，之後 onend 就永遠不會觸發
 var _utts = [];
 var speechUnlocked = false;
+var SPEECH_START_TIMEOUT = 5000;   // 這麼久還沒開始念，就當作引擎卡住
+var VOICE_LABEL = { 'zh-TW': '中文', 'en-US': '英語', 'de-DE': '德語', 'ja-JP': '日語' };
+var warnedNoVoice = {};
 
 // 瀏覽器（尤其是 iPhone Safari）要求第一次朗讀必須發生在「使用者點擊」當下。
 // 所以在第一次點擊／按鍵時，先無聲地念一次空白，之後 AI 回覆回來再念就不會被擋。
@@ -161,26 +164,61 @@ document.addEventListener('pointerdown', unlockSpeech, { once: true });
 document.addEventListener('keydown', unlockSpeech, { once: true });
 try { if (window.speechSynthesis) speechSynthesis.getVoices(); } catch (e) {}
 
+// 找出這台裝置上符合語言的語音。
+// 回傳：語音物件 / undefined（語音清單還沒載入，交給瀏覽器預設）/ null（這台裝置沒有這個語言的語音）
+function voiceFor(code){
+  var vs = (window.speechSynthesis && speechSynthesis.getVoices && speechSynthesis.getVoices()) || [];
+  if (!vs.length) return undefined;
+  function norm(s){ return String(s || '').replace('_', '-').toLowerCase(); }
+  var want = norm(code), pre = want.split('-')[0], best = null;
+  for (var i = 0; i < vs.length; i++) {
+    var l = norm(vs[i].lang);
+    if (l === want) return vs[i];
+    if (!best && (l.split('-')[0] === pre || (pre === 'zh' && l.indexOf('cmn') === 0))) best = vs[i];
+  }
+  return best;
+}
+
 // code：語音語言代碼；沒指定就用目前練習語言。日文和中文都有漢字，不能靠字元判斷，所以一律明確指定。
 function speak(t, code){
   return new Promise(function(res){
     if (!t || !window.speechSynthesis) { res(); return; }
     var u = new SpeechSynthesisUtterance(t);
     u.lang = code || ttsCode(curLang()); u.rate = speed;
-    var done = false, wd = null;
+    var v = voiceFor(u.lang);
+    if (v === null) {   // 沒有這個語言的語音：略過，而且明確告訴使用者，不要默默卡住
+      if (!warnedNoVoice[u.lang]) {
+        warnedNoVoice[u.lang] = true;
+        setStatus('這台裝置沒有「' + (VOICE_LABEL[u.lang] || u.lang) + '」語音，已略過這部分朗讀。' + (u.lang === 'zh-TW' ? '（可取消勾選「朗讀中文」）' : ''));
+      }
+      res(); return;
+    }
+    if (v) { u.voice = v; u.lang = v.lang; }
+    var done = false, wd = null, sw = null, started = false;
     function fin(){
-      if (done) return; done = true; clearTimeout(wd);
+      if (done) return; done = true; clearTimeout(wd); clearTimeout(sw);
       var i = _utts.indexOf(u); if (i >= 0) _utts.splice(i, 1);
       res();
     }
+    u.onstart = function(){ started = true; clearTimeout(sw); };
     u.onend = fin;
     u.onerror = function(e){
-      if (e && e.error === 'not-allowed') setStatus('瀏覽器擋住了自動朗讀，請先按一下句子旁的 🔊，之後就會自動念。');
+      var er = e && e.error;
+      if (er === 'not-allowed') setStatus('瀏覽器擋住了自動朗讀，請先按一下句子旁的 🔊，之後就會自動念。');
+      else if (er && er !== 'canceled' && er !== 'interrupted') setStatus('朗讀發生錯誤（' + er + '）。');
       fin();
     };
     _utts.push(u);
-    // 保險：萬一瀏覽器沒觸發結束事件，也不要卡住後面的句子
-    wd = setTimeout(fin, Math.max(8000, t.length * 450 / (speed || 1)));
+    // 卡住保險 1：久久沒開始念 → 清掉引擎佇列，跳過這一句，不要讓後面的句子全部排在它後面
+    sw = setTimeout(function(){
+      if (!started && !done) {
+        try { speechSynthesis.cancel(); } catch (e) {}
+        setStatus('朗讀引擎沒有反應，已略過這一句（' + (VOICE_LABEL[u.lang] || u.lang) + '）。');
+        fin();
+      }
+    }, SPEECH_START_TIMEOUT);
+    // 卡住保險 2：念太久都沒結束事件
+    wd = setTimeout(function(){ try { speechSynthesis.cancel(); } catch (e) {} fin(); }, Math.max(8000, t.length * 450 / (speed || 1)));
     try { speechSynthesis.resume(); } catch (e) {}   // 有時引擎會卡在暫停狀態
     speechSynthesis.speak(u);
   });
@@ -357,6 +395,11 @@ async function render(r, ph){
   if (r.reply) {
     addSpeak('b a', esc(r.reply) + (L === 'ja' && r.reply_reading ? '<br><span class="small">' + esc(r.reply_reading) + '</span>' : ''), r.reply, tc);
     toSpeak.push([r.reply, tc]);
+  }
+  // 每輪開始念之前先清空引擎佇列（和按 🔊 重播時做的事一樣），避免前一句卡住的東西擋住這一輪
+  if (window.speechSynthesis && toSpeak.length) {
+    try { speechSynthesis.cancel(); } catch (e) {}
+    await new Promise(function(r){ setTimeout(r, 60); });
   }
   speaking = true; updateStop();
   for (var i = 0; i < toSpeak.length; i++) {
