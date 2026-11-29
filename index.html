@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>English Talk Coach</title>
+<title>Talk Coach</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;font-family:-apple-system,"Noto Sans TC","Microsoft JhengHei",sans-serif;background:#f4f6fb;color:#1f2937}
@@ -47,7 +47,7 @@ button.ghost{background:none;border:0;color:#6b7280;font-size:12px;cursor:pointe
 <body>
 <div class="wrap">
   <div class="top">
-    <h1>English Talk Coach</h1>
+    <h1>Talk Coach</h1>
     <div>
       <button class="ghost" id="newChat">＋新對話</button>
       <button class="ghost" id="cfg">設定網址／密碼</button>
@@ -60,6 +60,15 @@ button.ghost{background:none;border:0;color:#6b7280;font-size:12px;cursor:pointe
   </div>
 
   <div id="chatPane">
+    <div class="speed">練習語言
+      <select id="lang" style="flex:1;padding:6px;border:1px solid #c9d1e3;border-radius:8px;font-size:14px">
+        <option value="auto">自動偵測（英／德／日）</option>
+        <option value="en">英語 English</option>
+        <option value="de">德語 Deutsch</option>
+        <option value="ja">日語 日本語</option>
+      </select>
+      <label class="small" style="white-space:nowrap"><input type="checkbox" id="zhSpeak" checked> 朗讀中文</label>
+    </div>
     <div class="speed">AI 語速
       <input type="range" id="spd" min="0.5" max="1.5" step="0.1" value="1">
       <b id="spdv">1.0x</b>
@@ -71,7 +80,7 @@ button.ghost{background:none;border:0;color:#6b7280;font-size:12px;cursor:pointe
       <button class="ghost" id="reloadModels">重新整理</button>
     </div>
     <div id="chat"></div>
-    <div class="small" id="status">按麥克風開始說話；中英夾雜也可以，卡住就直接說中文。</div>
+    <div class="small" id="status">按麥克風開始說話；卡住的時候直接說中文也可以。</div>
     <div class="bar">
       <button class="mic" id="mic">🎙</button>
       <input id="txt" placeholder="或直接打字…">
@@ -125,11 +134,17 @@ function api(action, data){
 }
 
 /* ---------- 語音朗讀 ---------- */
-function speak(t){
+var TTS = { en: 'en-US', de: 'de-DE', ja: 'ja-JP', zh: 'zh-TW' };
+var LANG_NAME = { auto: '自動偵測', en: '英語', de: '德語', ja: '日語' };
+function ttsCode(l){ return TTS[l] || TTS.en; }
+function curLang(){ return $('lang').value; }
+
+// code：語音語言代碼；沒指定就用目前練習語言。日文和中文都有漢字，不能靠字元判斷，所以一律明確指定。
+function speak(t, code){
   return new Promise(function(res){
     if (!t || !window.speechSynthesis) { res(); return; }
     var u = new SpeechSynthesisUtterance(t);
-    u.lang = /[\u4e00-\u9fff]/.test(t) ? 'zh-TW' : 'en-US'; u.rate = speed; u.onend = res; u.onerror = res;
+    u.lang = code || ttsCode(curLang()); u.rate = speed; u.onend = res; u.onerror = res;
     speechSynthesis.speak(u);
   });
 }
@@ -142,12 +157,12 @@ function add(cls, html){
 }
 
 // 帶「🔊 再聽一次」按鈕的訊息：按下會依目前語速重新朗讀 text
-function addSpeak(cls, html, text){
+function addSpeak(cls, html, text, code){
   var d = add(cls, html);
   if (text) {
     var b = document.createElement('button');
     b.className = 'rp'; b.textContent = '🔊'; b.title = '再聽一次';
-    b.onclick = function(){ if (window.speechSynthesis) speechSynthesis.cancel(); speak(text); };
+    b.onclick = function(){ if (window.speechSynthesis) speechSynthesis.cancel(); speak(text, code); };
     d.appendChild(b);
   }
   return d;
@@ -225,7 +240,7 @@ function sendText(){
 
 function send(p, ph){
   busy = true; p.history = hist; p.shadowTarget = shadowTarget; p.model = $('model').value;
-  p.sessionId = sessionId;
+  p.sessionId = sessionId; p.lang = curLang();
   setStatus('AI 思考中…');
   api('chat', p).then(function(r){ busy = false; render(r, ph); })
     .catch(function(e){ busy = false; ph.innerHTML = '⚠️ 失敗'; setStatus('錯誤：' + e.message); });
@@ -234,35 +249,46 @@ function send(p, ph){
 async function render(r, ph){
   ph.innerHTML = esc(r.heard);
   setStatus(r._model ? '本次使用型號：' + r._model + (r._fallback ? '（前 ' + r._fallback + ' 個型號失敗，已自動切換）' : '') : '');
+  var L = r._lang || curLang(), tc = ttsCode(L);
+  // 中文那一句：跟讀評估優先，否則是 reply_zh（全外語且自然通順時為空）
+  var zhLine = String(r.shadow_feedback || r.reply_zh || '').trim();
   hist.push({ role: 'user', text: r.heard });
-  hist.push({ role: 'model', text: r.reply });
-  if (r.shadow_feedback) add('fb', '🔁 跟讀回饋：' + esc(r.shadow_feedback));
-  var toSpeak = [];
+  hist.push({ role: 'model', text: (zhLine ? zhLine + ' ' : '') + (r.reply || '') });
   var hint = r.hint || {};
   var full = String(hint.full_sentence || '').trim();
-  if (r.mode === 'ask_meaning' && (r.meaning_zh || r.example)) {
-    addSpeak('card ask', '<span class="t">📖 意思</span>' + esc(r.meaning_zh) +
-      (r.example ? '<br>例句：<b>' + esc(r.example) + '</b>' : ''), r.example);
-  }
+  var toSpeak = [];   // 朗讀順序：中文 → 示範句 → 例句 → 外語回覆（最後一句一定是外語）
+
+  if (r.shadow_feedback) addSpeak('fb', '🔁 跟讀回饋：' + esc(r.shadow_feedback), r.shadow_feedback, TTS.zh);
+  else if (r.reply_zh) addSpeak('b a', esc(r.reply_zh), r.reply_zh, TTS.zh);
+  if (zhLine && $('zhSpeak').checked) toSpeak.push([zhLine, TTS.zh]);
+
   if (full) {
     var title = r.mode === 'mixed' ? '💡 卡住的地方' + (hint.zh ? '：' + esc(hint.zh) : '')
       : r.mode === 'chinese_only' ? '💡 試著說說看'
       : r.mode === 'ask_meaning' ? '💡 這樣問更道地'
       : '💡 更自然的說法';
     var body = (hint.idiomatic ? '道地說法：' + esc(hint.idiomatic) + '<br>' : '') +
-      '完整句子：<b>' + esc(full) + '</b><br>請跟著說一遍（Shadowing）';
-    addSpeak('card', '<span class="t">' + title + '</span>' + body, full);
+      '完整句子：<b>' + esc(full) + '</b><br>' +
+      (L === 'ja' && hint.reading ? '讀音：' + esc(hint.reading) + '<br>' : '') +
+      '請跟著說一遍（Shadowing）';
+    addSpeak('card', '<span class="t">' + title + '</span>' + body, full, tc);
     shadowTarget = full;
+    toSpeak.push([full, tc]);
   } else { shadowTarget = ''; }
-  if (r.mode === 'mixed' || r.mode === 'chinese_only') { if (full) toSpeak.push(full); }
-  else if (r.mode === 'ask_meaning') { [r.reply, r.example, full].forEach(function(t){ if (t) toSpeak.push(t); }); }
-  else { [full, r.reply].forEach(function(t){ if (t) toSpeak.push(t); }); }
+
+  if (r.example) {
+    addSpeak('card ask', '<span class="t">📖 例句</span><b>' + esc(r.example) + '</b>', r.example, tc);
+    toSpeak.push([r.example, tc]);
+  }
   (r.corrections || []).forEach(function(c){
     addSpeak('fix', '<span class="t">✏️ ' + esc(c.category) + '糾正</span>' + esc(c.original) +
-      ' → <b>' + esc(c.corrected) + '</b><br><span class="small">' + esc(c.note) + '</span>', c.corrected);
+      ' → <b>' + esc(c.corrected) + '</b><br><span class="small">' + esc(c.note) + '</span>', c.corrected, tc);
   });
-  addSpeak('b a', esc(r.reply), r.reply);
-  for (var i = 0; i < toSpeak.length; i++) await speak(toSpeak[i]);
+  if (r.reply) {
+    addSpeak('b a', esc(r.reply) + (L === 'ja' && r.reply_reading ? '<br><span class="small">' + esc(r.reply_reading) + '</span>' : ''), r.reply, tc);
+    toSpeak.push([r.reply, tc]);
+  }
+  for (var i = 0; i < toSpeak.length; i++) await speak(toSpeak[i][0], toSpeak[i][1]);
 }
 
 function newChat(){
@@ -290,9 +316,10 @@ function showTab(n){
 function loadQuiz(){
   var box = $('quiz');
   box.innerHTML = '<div class="small">載入中…</div>';
-  api('getQuizItems', { n: 5 }).then(function(items){
-    box.innerHTML = '';
-    if (!items.length) { box.innerHTML = '<div class="q">錯題本還是空的，先去練習幾輪吧！</div>'; return; }
+  var ql = curLang();
+  api('getQuizItems', { n: 5, lang: ql }).then(function(items){
+    box.innerHTML = '<div class="small" style="margin:4px 0">目前抽考語言：' + (ql === 'auto' ? '全部語言' : LANG_NAME[ql]) + '（到「對話練習」切換練習語言，可以抽其他語言）</div>';
+    if (!items.length) { box.innerHTML += '<div class="q">' + (ql === 'auto' ? '' : LANG_NAME[ql]) + '錯題本還是空的，先去練習幾輪吧！</div>'; return; }
     items.forEach(function(it){
       var q = document.createElement('div'); q.className = 'q';
       q.innerHTML =
@@ -305,7 +332,7 @@ function loadQuiz(){
         '<div class="row"><button class="go ok">我記得</button><button class="go no">忘了</button></div>' +
         '<button class="go listen" style="margin-top:8px">🔊 聽正確說法</button></div>';
       q.querySelector('.show').onclick = function(){ q.querySelector('.ans').style.display = 'block'; };
-      q.querySelector('.listen').onclick = function(){ speak(it.corrected); };
+      q.querySelector('.listen').onclick = function(){ speak(it.corrected, ttsCode(it.lang)); };
       function mark(ok){
         api('markQuiz', { row: it.row, ok: ok }).catch(function(){});
         q.style.opacity = .5;
@@ -334,7 +361,7 @@ function loadSessions(){
     list.forEach(function(s){
       var d = document.createElement('label'); d.className = 'q'; d.style.display = 'block';
       d.innerHTML = '<input type="checkbox" value="' + esc(s.name) + '"> <b>' + esc(s.name.replace('對話_', '')) +
-        '</b> <span class="small">（' + s.turns + ' 輪）</span><div class="small">' + esc(s.preview) + '</div>';
+        '</b> <span class="small">（' + esc(s.lang) + '｜' + s.turns + ' 輪）</span><div class="small">' + esc(s.preview) + '</div>';
       box.appendChild(d);
     });
     $('delSel').onclick = function(){
@@ -362,6 +389,14 @@ $('tQuiz').onclick = function(){ showTab(2); };
 $('tSess').onclick = function(){ showTab(3); };
 $('newChat').onclick = newChat;
 $('cfg').onclick = function(){ askConfig(true); };
+$('zhSpeak').onchange = function(){ LS.setItem('gas_zhspeak', this.checked ? '1' : '0'); };
+(function(){ var z = LS.getItem('gas_zhspeak'); if (z === '0') $('zhSpeak').checked = false; })();
+$('lang').onchange = function(){
+  LS.setItem('gas_lang', this.value);
+  newChat();
+  setStatus('已切換為' + LANG_NAME[this.value] + '，並開始新對話。');
+};
+(function(){ var s = LS.getItem('gas_lang'); if (s && LANG_NAME[s]) $('lang').value = s; })();
 $('spd').oninput = function(){ speed = parseFloat(this.value); $('spdv').textContent = speed.toFixed(1) + 'x'; };
 
 /* ---------- 型號清單 ---------- */
