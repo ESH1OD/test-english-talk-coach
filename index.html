@@ -393,18 +393,26 @@ async function render(r, ph){
       ' → <b>' + esc(c.corrected) + '</b><br><span class="small">' + esc(c.note) + '</span>', c.corrected, tc);
   });
   if (r.reply) {
-    addSpeak('b a', esc(r.reply) + (L === 'ja' && r.reply_reading ? '<br><span class="small">' + esc(r.reply_reading) + '</span>' : ''), r.reply, tc);
+    var trans = String(r.reply_trans || '').trim();
+    addSpeak('b a', esc(r.reply) +
+      (L === 'ja' && r.reply_reading ? '<br><span class="small">' + esc(r.reply_reading) + '</span>' : '') +
+      (trans ? '<br><span class="small">' + esc(trans) + '</span>' : ''), r.reply, tc);
     toSpeak.push([r.reply, tc]);
   }
-  // 每輪開始念之前先清空引擎佇列（和按 🔊 重播時做的事一樣），避免前一句卡住的東西擋住這一輪
+  // 每輪開始念之前先清空引擎佇列，避免前一句卡住的東西擋住這一輪
   if (window.speechSynthesis && toSpeak.length) {
     try { speechSynthesis.cancel(); } catch (e) {}
     await new Promise(function(r){ setTimeout(r, 60); });
   }
   speaking = true; updateStop();
+  speechBlocked = false; pendingSpeech = [];
   for (var i = 0; i < toSpeak.length; i++) {
     if (tok !== speakToken) break;   // 被停止或有新的回覆
     await speak(toSpeak[i][0], toSpeak[i][1]);
+    if (speechBlocked) {             // 被擋：這句和後面的都留著，等使用者點一下
+      pendingSpeech = toSpeak.slice(i);
+      break;
+    }
   }
   if (tok === speakToken) { speaking = false; updateStop(); }
 }
