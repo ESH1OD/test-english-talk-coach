@@ -420,7 +420,7 @@ async function render(r, ph){
       ' → <b>' + esc(c.corrected) + '</b><br><span class="small">' + esc(c.note) + '</span>', c.corrected, tc);
   });
   if (r.reply) {
-    var trans = String(r.reply_trans || '').trim();
+    var trans = L === 'en' ? '' : String(r.reply_trans || '').trim();
     addSpeak('b a', esc(r.reply) +
       (L === 'ja' && r.reply_reading ? '<br><span class="small">' + esc(r.reply_reading) + '</span>' : '') +
       (trans ? '<br><span class="small">' + esc(trans) + '</span>' : ''), r.reply, tc);
