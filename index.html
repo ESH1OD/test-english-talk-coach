@@ -501,7 +501,29 @@ function loadQuiz(){
     more.onclick = loadQuiz; box.appendChild(more);
   }).catch(function(e){ box.innerHTML = '錯誤：' + esc(e.message); });
 }
-
+/* ---------- 繼續舊對話 ---------- */
+function resumeSession(name){
+  if (busy) return;
+  setStatus('載入對話中…');
+  api('loadSession', { name: name }).then(function(items){
+    if (window.speechSynthesis) speechSynthesis.cancel();
+    pendingSpeech = []; speechBlocked = false; shadowTarget = '';
+    sessionId = name.replace('對話_', '');   // 之後的新句子會寫回同一張工作表
+    $('chat').innerHTML = '';
+    hist = items.map(function(it){ return { role: it.role, text: it.text }; });
+    items.forEach(function(it){
+      if (it.role === 'user') add('b u', esc(it.text));
+      else addSpeak('b a', esc(it.text), '', '');
+    });
+    var lastLang = items.length ? items[items.length - 1].lang : '';
+    if (lastLang && LANG_NAME[lastLang]) {
+      $('lang').value = lastLang;
+      LS.setItem('gas_lang', lastLang);
+    }
+    showTab(1);
+    setStatus('已載入 ' + name.replace('對話_', '') + '，可以接著說。');
+  }).catch(function(e){ setStatus('載入失敗：' + e.message); alert(e.message); });
+}
 /* ---------- 對話紀錄管理 ---------- */
 function loadSessions(){
   var box = $('sess');
@@ -515,7 +537,10 @@ function loadSessions(){
     list.forEach(function(s){
       var d = document.createElement('label'); d.className = 'q'; d.style.display = 'block';
       d.innerHTML = '<input type="checkbox" value="' + esc(s.name) + '"> <b>' + esc(s.name.replace('對話_', '')) +
-        '</b> <span class="small">（' + esc(s.lang) + '｜' + s.turns + ' 輪）</span><div class="small">' + esc(s.preview) + '</div>';
+        '</b> <span class="small">（' + esc(s.lang) + '｜' + s.turns + ' 輪）</span>' +
+        ' <button type="button" class="go resume" style="padding:4px 10px;font-size:13px;float:right">繼續</button>' +
+        '<div class="small">' + esc(s.preview) + '</div>';
+      d.querySelector('.resume').onclick = function(ev){ ev.preventDefault(); resumeSession(s.name); };
       box.appendChild(d);
     });
     $('delSel').onclick = function(){
