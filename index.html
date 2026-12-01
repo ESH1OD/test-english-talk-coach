@@ -15,7 +15,6 @@ h1{font-size:18px;margin:4px 0 8px}
 .tab.on{background:#3b6cf6;color:#fff}
 .speed{display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:8px;background:#fff;padding:8px;border-radius:8px}
 .speed input{flex:1}
-.speed input[type=checkbox]{flex:none}
 #chatPane{display:flex;flex-direction:column;flex:1;min-height:0}
 #chat{flex:1;overflow-y:auto;padding:4px}
 .b{max-width:85%;padding:9px 12px;border-radius:14px;margin:6px 0;line-height:1.5;font-size:15px;white-space:pre-wrap}
@@ -27,7 +26,7 @@ h1{font-size:18px;margin:4px 0 8px}
 .card .t,.fix .t{display:block;font-weight:bold;margin-bottom:2px}
 .bar{display:flex;gap:8px;padding:8px 0}
 .bar input{flex:1;padding:10px;border:1px solid #c9d1e3;border-radius:10px;font-size:15px}
-button.go{padding:10px 14px;border:0;border-radius:10px;background:#3b6cf6;color:#fff;font-size:15px;cursor:pointer;white-space:nowrap}
+button.go{padding:10px 14px;border:0;border-radius:10px;background:#3b6cf6;color:#fff;font-size:15px;cursor:pointer}
 button.mic{width:48px;border:0;border-radius:50%;background:#e5533d;color:#fff;font-size:20px;cursor:pointer}
 button.mic.rec{animation:p 1s infinite}
 @keyframes p{50%{opacity:.5}}
@@ -48,7 +47,7 @@ button.ghost{background:none;border:0;color:#6b7280;font-size:12px;cursor:pointe
 <body>
 <div class="wrap">
   <div class="top">
-    <h1>Talk Coach <span class="small" id="ver">v1129-f</span></h1>
+    <h1>Talk Coach <span class="small" id="ver">v1129-c</span></h1>
     <div>
       <button class="ghost" id="newChat">＋新對話</button>
       <button class="ghost" id="cfg">設定網址／密碼</button>
@@ -68,10 +67,7 @@ button.ghost{background:none;border:0;color:#6b7280;font-size:12px;cursor:pointe
         <option value="de">德語 Deutsch</option>
         <option value="ja">日語 日本語</option>
       </select>
-    </div>
-    <div class="speed">朗讀
-      <label class="small" style="white-space:nowrap"><input type="checkbox" id="zhSpeak" checked> 中文解說</label>
-      <label class="small" style="white-space:nowrap"><input type="checkbox" id="enSpeak"> 英文翻譯</label>
+      <label class="small" style="white-space:nowrap"><input type="checkbox" id="zhSpeak" checked> 朗讀中文</label>
     </div>
     <div class="speed">AI 語速
       <input type="range" id="spd" min="0.5" max="1.5" step="0.1" value="1">
@@ -84,11 +80,11 @@ button.ghost{background:none;border:0;color:#6b7280;font-size:12px;cursor:pointe
       <button class="ghost" id="reloadModels">重新整理</button>
     </div>
     <div id="chat"></div>
-    <div class="small" id="status">按麥克風開始說話；卡住的時候直接說中文或英文也可以。</div>
+    <div class="small" id="status">按麥克風開始說話；卡住的時候直接說中文也可以。</div>
     <div class="bar">
       <button class="mic" id="mic">🎙</button>
       <input id="txt" placeholder="或直接打字…">
-      <button class="go no" id="stopBtn" style="display:none">停止</button>
+      <button class="go no" id="stopBtn" style="display:none">⏹ 停止</button>
       <button class="go" id="sendBtn">送出</button>
     </div>
   </div>
@@ -147,40 +143,26 @@ function curLang(){ return $('lang').value; }
 
 // 朗讀物件要留著參照：Chrome 會把沒人持有的朗讀物件回收，之後 onend 就永遠不會觸發
 var _utts = [];
+var speechUnlocked = false;
 var SPEECH_START_TIMEOUT = 5000;   // 這麼久還沒開始念，就當作引擎卡住
 var VOICE_LABEL = { 'zh-TW': '中文', 'en-US': '英語', 'de-DE': '德語', 'ja-JP': '日語' };
 var warnedNoVoice = {};
 
-var speechUnlocked = false;
-var speechBlocked = false;     // 朗讀被瀏覽器擋住（not-allowed）
-var pendingSpeech = [];        // 被擋住、還沒念的句子 [[text, code], ...]
-
-// 在使用者手勢當下念一個「聽不到的真實字元」。空白字串 Safari 會直接忽略，所以用 '.'。
-function primeSpeech(){
-  if (!window.speechSynthesis) return;
+// 瀏覽器（尤其是 iPhone Safari）要求第一次朗讀必須發生在「使用者點擊」當下。
+// 所以在第一次點擊／按鍵時，先無聲地念一次空白，之後 AI 回覆回來再念就不會被擋。
+function unlockSpeech(){
+  if (speechUnlocked || !window.speechSynthesis) return;
+  speechUnlocked = true;
   try {
-    speechSynthesis.getVoices();
-    var u = new SpeechSynthesisUtterance('.');
+    speechSynthesis.getVoices();                 // 順便觸發語音清單載入
+    var u = new SpeechSynthesisUtterance(' ');
     u.volume = 0;
-    u.onstart = function(){ speechUnlocked = true; };
     speechSynthesis.speak(u);
   } catch (e) {}
 }
-// 任何點擊／觸控／按鍵都順便解鎖，並把之前被擋住的句子補念
-['click', 'touchend', 'keydown'].forEach(function(ev){
-  document.addEventListener(ev, function(){
-    primeSpeech();
-    if (speechBlocked && pendingSpeech.length) flushPending();
-  }, true);
-});
+document.addEventListener('pointerdown', unlockSpeech, { once: true });
+document.addEventListener('keydown', unlockSpeech, { once: true });
 try { if (window.speechSynthesis) speechSynthesis.getVoices(); } catch (e) {}
-
-async function flushPending(){
-  var q = pendingSpeech; pendingSpeech = []; speechBlocked = false;
-  try { speechSynthesis.cancel(); } catch (e) {}
-  await new Promise(function(r){ setTimeout(r, 60); });
-  for (var i = 0; i < q.length; i++) await speak(q[i][0], q[i][1]);
-}
 
 // 找出這台裝置上符合語言的語音。
 // 回傳：語音物件 / undefined（語音清單還沒載入，交給瀏覽器預設）/ null（這台裝置沒有這個語言的語音）
@@ -207,7 +189,7 @@ function speak(t, code){
     if (v === null) {   // 沒有這個語言的語音：略過，而且明確告訴使用者，不要默默卡住
       if (!warnedNoVoice[u.lang]) {
         warnedNoVoice[u.lang] = true;
-        setStatus('這台裝置沒有「' + (VOICE_LABEL[u.lang] || u.lang) + '」語音，已略過這部分朗讀。' + (u.lang === 'zh-TW' ? '（可取消勾選「中文解說」）' : ''));
+        setStatus('這台裝置沒有「' + (VOICE_LABEL[u.lang] || u.lang) + '」語音，已略過這部分朗讀。' + (u.lang === 'zh-TW' ? '（可取消勾選「朗讀中文」）' : ''));
       }
       res(); return;
     }
@@ -222,10 +204,7 @@ function speak(t, code){
     u.onend = fin;
     u.onerror = function(e){
       var er = e && e.error;
-      if (er === 'not-allowed') {
-        speechBlocked = true;
-        setStatus('瀏覽器擋住了自動朗讀，點一下畫面任何地方就會接著念。');
-      }
+      if (er === 'not-allowed') setStatus('瀏覽器擋住了自動朗讀，請先按一下句子旁的 🔊，之後就會自動念。');
       else if (er && er !== 'canceled' && er !== 'interrupted') setStatus('朗讀發生錯誤（' + er + '）。');
       fin();
     };
@@ -245,8 +224,6 @@ function speak(t, code){
   });
 }
 
-var isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  
 function add(cls, html){
   var d = document.createElement('div');
   d.className = cls; d.innerHTML = html;
@@ -268,7 +245,6 @@ function addSpeak(cls, html, text, code){
 
 /* ---------- 錄音（本頁直接在瀏覽器頂層，會跳出麥克風授權詢問）---------- */
 async function toggleRec(){
-  primeSpeech();
   if (busy) return;
   if (!recording) {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -293,15 +269,8 @@ async function toggleRec(){
 }
 
 async function onStop(){
+  stream.getAudioTracks().forEach(function(t){ t.enabled = false; }); // 暫停收音但保留授權，重新整理頁面才會釋放
   var blob = new Blob(chunks, { type: mr.mimeType });
-  if (stream) {
-    if (isIOS) { // iOS：麥克風工作階段開著會壓掉朗讀聲音，所以整個停掉，下次錄音再取得
-      stream.getTracks().forEach(function(t){ t.stop(); });
-      stream = null;
-    } else {     // 其他瀏覽器：只暫停收音，保留授權
-      stream.getAudioTracks().forEach(function(t){ t.enabled = false; });
-    }
-  }
   setStatus('處理語音中…');
   var b64;
   try { b64 = await toWavBase64(blob); }
@@ -337,7 +306,6 @@ async function toWavBase64(blob){
 
 /* ---------- 對話 ---------- */
 function sendText(){
-  primeSpeech();
   if (busy) return;
   var t = $('txt').value.trim(); if (!t) return;
   $('txt').value = '';
@@ -372,7 +340,6 @@ function send(p, ph){
 // 手動停止：放棄等待中的請求、停止朗讀。伺服器那邊已經送出的呼叫無法中斷，但結果會被丟棄。
 function stopAll(){
   speakToken++;
-  pendingSpeech = []; speechBlocked = false;
   if (window.speechSynthesis) speechSynthesis.cancel();
   speaking = false;
   if (busy && curReq) {
@@ -380,7 +347,7 @@ function stopAll(){
     try { req.ctl.abort(); } catch (e) {}
     api('cancel', { id: req.id }).catch(function(){});
     if (/辨識中/.test(req.ph.innerHTML)) req.ph.innerHTML = '🎙 已停止';
-    else req.ph.innerHTML += ' <span class="small">已停止</span>';
+    else req.ph.innerHTML += ' <span class="small">⏹ 已停止</span>';
     setStatus('已停止。可以重新說話或輸入。');
   }
   updateStop();
@@ -391,59 +358,43 @@ async function render(r, ph){
   ph.innerHTML = esc(r.heard);
   setStatus(r._model ? '本次使用型號：' + r._model + (r._fallback ? '（前 ' + r._fallback + ' 個型號失敗，已自動切換）' : '') : '');
   var L = r._lang || curLang(), tc = ttsCode(L);
-  // 中文那一句：跟讀評估優先，否則是 reply_zh；英文那一句是 explain_en（兩者都可能為空）
+  // 中文那一句：跟讀評估優先，否則是 reply_zh（全外語且自然通順時為空）
   var zhLine = String(r.shadow_feedback || r.reply_zh || '').trim();
-  var enLine = String(r.explain_en || '').trim();
   hist.push({ role: 'user', text: r.heard });
   hist.push({ role: 'model', text: (zhLine ? zhLine + ' ' : '') + (r.reply || '') });
   var hint = r.hint || {};
   var full = String(hint.full_sentence || '').trim();
-  var toSpeak = [];   // 朗讀順序：中文 → 示範句 → 例句 → 外語回覆；勾選「英文翻譯」時，每句後面接它的英文
-  var sayZh = $('zhSpeak').checked, sayEn = $('enSpeak').checked;
+  var toSpeak = [];   // 朗讀順序：中文 → 示範句 → 例句 → 外語回覆（最後一句一定是外語）
 
-  // 小字英文行（沒內容就回傳空字串）
-  function enHtml(t){ t = String(t || '').trim(); return t ? '<br><span class="small">' + esc(t) + '</span>' : ''; }
-  function pushEn(t){ t = String(t || '').trim(); if (sayEn && t) toSpeak.push([t, TTS.en]); }
-
-  if (zhLine || enLine) {
-    if (r.shadow_feedback) addSpeak('fb', '🔁 跟讀回饋：' + esc(zhLine) + enHtml(enLine), zhLine, TTS.zh);
-    else addSpeak('b a', esc(zhLine) + enHtml(enLine), zhLine, TTS.zh);
-  }
-  if (zhLine && sayZh) toSpeak.push([zhLine, TTS.zh]);
-  pushEn(enLine);
+  if (r.shadow_feedback) addSpeak('fb', '🔁 跟讀回饋：' + esc(r.shadow_feedback), r.shadow_feedback, TTS.zh);
+  else if (r.reply_zh) addSpeak('b a', esc(r.reply_zh), r.reply_zh, TTS.zh);
+  if (zhLine && $('zhSpeak').checked) toSpeak.push([zhLine, TTS.zh]);
 
   if (full) {
-    var tag = [hint.zh, hint.en].filter(Boolean).map(esc).join(' / ');
-    var title = r.mode === 'mixed' ? '💡 卡住的地方' + (tag ? '：' + tag : '')
+    var title = r.mode === 'mixed' ? '💡 卡住的地方' + (hint.zh ? '：' + esc(hint.zh) : '')
       : r.mode === 'chinese_only' ? '💡 試著說說看'
       : r.mode === 'ask_meaning' ? '💡 這樣問更道地'
       : '💡 更自然的說法';
-    var fullEn = String(hint.full_sentence_en || '').trim();
     var body = (hint.idiomatic ? '道地說法：' + esc(hint.idiomatic) + '<br>' : '') +
       '完整句子：<b>' + esc(full) + '</b><br>' +
-      (fullEn ? '<span class="small">' + esc(fullEn) + '</span><br>' : '') +
       (L === 'ja' && hint.reading ? '讀音：' + esc(hint.reading) + '<br>' : '') +
       '請跟著說一遍（Shadowing）';
     addSpeak('card', '<span class="t">' + title + '</span>' + body, full, tc);
     shadowTarget = full;
     toSpeak.push([full, tc]);
-    pushEn(fullEn);
   } else { shadowTarget = ''; }
 
   if (r.example) {
-    addSpeak('card ask', '<span class="t">📖 例句</span><b>' + esc(r.example) + '</b>' + enHtml(r.example_en), r.example, tc);
+    addSpeak('card ask', '<span class="t">📖 例句</span><b>' + esc(r.example) + '</b>', r.example, tc);
     toSpeak.push([r.example, tc]);
-    pushEn(r.example_en);
   }
   (r.corrections || []).forEach(function(c){
-    var note = [c.note, c.note_en].filter(Boolean).map(esc).join(' / ');
     addSpeak('fix', '<span class="t">✏️ ' + esc(c.category) + '糾正</span>' + esc(c.original) +
-      ' → <b>' + esc(c.corrected) + '</b><br><span class="small">' + note + '</span>', c.corrected, tc);
+      ' → <b>' + esc(c.corrected) + '</b><br><span class="small">' + esc(c.note) + '</span>', c.corrected, tc);
   });
   if (r.reply) {
-    addSpeak('b a', esc(r.reply) + (L === 'ja' && r.reply_reading ? '<br><span class="small">' + esc(r.reply_reading) + '</span>' : '') + enHtml(r.reply_en), r.reply, tc);
+    addSpeak('b a', esc(r.reply) + (L === 'ja' && r.reply_reading ? '<br><span class="small">' + esc(r.reply_reading) + '</span>' : ''), r.reply, tc);
     toSpeak.push([r.reply, tc]);
-    pushEn(r.reply_en);
   }
   // 每輪開始念之前先清空引擎佇列（和按 🔊 重播時做的事一樣），避免前一句卡住的東西擋住這一輪
   if (window.speechSynthesis && toSpeak.length) {
@@ -451,14 +402,9 @@ async function render(r, ph){
     await new Promise(function(r){ setTimeout(r, 60); });
   }
   speaking = true; updateStop();
-  speechBlocked = false; pendingSpeech = [];
   for (var i = 0; i < toSpeak.length; i++) {
     if (tok !== speakToken) break;   // 被停止或有新的回覆
     await speak(toSpeak[i][0], toSpeak[i][1]);
-    if (speechBlocked) {             // 被擋：這句和後面的都留著，等使用者點一下
-      pendingSpeech = toSpeak.slice(i);
-      break;
-    }
   }
   if (tok === speakToken) { speaking = false; updateStop(); }
 }
@@ -466,7 +412,6 @@ async function render(r, ph){
 function newChat(){
   if (busy) return;
   if (window.speechSynthesis) speechSynthesis.cancel();
-  pendingSpeech = []; speechBlocked = false;
   hist = []; shadowTarget = ''; sessionId = newSid();
   $('chat').innerHTML = '';
   setStatus('已開新對話（第一句話送出後才會建立工作表）');
@@ -498,7 +443,7 @@ function loadQuiz(){
       q.innerHTML =
         '<span class="small">' + esc(it.category) + '</span>' +
         '<div style="font-size:16px;margin-top:4px">你當時的說法：<b>' + esc(it.original) + '</b></div>' +
-        '<div class="small">先試著說出／想出正確的說法，再按顯示答案</div>' +
+        '<div class="small">先試著說出／想出正確的英文，再按顯示答案</div>' +
         '<button class="go show" style="margin-top:8px">顯示答案</button>' +
         '<div class="ans"><div>✅ <b>' + esc(it.corrected) + '</b></div>' +
         '<div class="small">' + esc(it.note) + '</div>' +
@@ -564,11 +509,7 @@ $('tSess').onclick = function(){ showTab(3); };
 $('newChat').onclick = newChat;
 $('cfg').onclick = function(){ askConfig(true); };
 $('zhSpeak').onchange = function(){ LS.setItem('gas_zhspeak', this.checked ? '1' : '0'); };
-$('enSpeak').onchange = function(){ LS.setItem('gas_enspeak', this.checked ? '1' : '0'); };
-(function(){
-  if (LS.getItem('gas_zhspeak') === '0') $('zhSpeak').checked = false;
-  if (LS.getItem('gas_enspeak') === '1') $('enSpeak').checked = true;
-})();
+(function(){ var z = LS.getItem('gas_zhspeak'); if (z === '0') $('zhSpeak').checked = false; })();
 $('lang').onchange = function(){
   LS.setItem('gas_lang', this.value);
   newChat();
